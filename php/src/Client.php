@@ -46,11 +46,11 @@ final class DeactivationResult
 }
 
 /**
- * SLE client implementing the SRS section 12 SDK contract:
+ * Syftnex License Engine client:
  * activate, forTenant, hasFeature, getLimit, sync, reportUsage, canUpdate,
  * deactivate (snake_case aliases included for contract parity).
  *
- * Only product backends may use this client (SRS ARC-01). forTenant() takes
+ * Only product backends may use this client. forTenant() takes
  * tenant context the server has already verified, never a raw workspace ID
  * from the browser.
  *
@@ -175,8 +175,11 @@ class Client
             mkdir($dir, 0700, true);
         }
         $tmp = $this->cachePath . '.tmp-' . getmypid();
-        file_put_contents($tmp, json_encode($state));
-        chmod($tmp, 0600); // restrict to the product service identity (SRS s.23)
+        // Preserve zero fraction: the cached signed grant's 45.0 must not
+        // degrade to 45 on disk, or it fails verification after a restart
+        // and is dropped as untrusted (AT-05).
+        file_put_contents($tmp, json_encode($state, JSON_PRESERVE_ZERO_FRACTION));
+        chmod($tmp, 0600); // restrict to the product service identity
         rename($tmp, $this->cachePath);
     }
 
@@ -205,7 +208,10 @@ class Client
         $context = stream_context_create(['http' => [
             'method' => $method,
             'header' => implode("\r\n", $lines),
-            'content' => $body === null ? '' : json_encode($body),
+            // Preserve zero fraction so float quantities (45.0) go on the
+            // wire as Python's json.dumps writes them.
+            'content' => $body === null ? ''
+                : json_encode($body, JSON_PRESERVE_ZERO_FRACTION),
             'timeout' => $timeout,
             'ignore_errors' => true,
         ]]);
@@ -378,7 +384,17 @@ class Client
         return new ActivationResult($this->installationId, $this->credential, $grant);
     }
 
-    /** Load the cloud grant for a server-verified tenant; returns a scoped context. */
+    /**
+     * Load the cloud grant for a server-verified tenant; returns a scoped
+     * context. Wire contract: POST /v1/licenses/sync with
+     * {product_code, tenant_id, installation_id: null, current_revision}
+     * and the product service credential ($credential here, else the
+     * client's) as Authorization: Bearer. Success is
+     * {grant: <signed tenant-scoped grant>} (installation_id: null) or
+     * {unchanged: true} on a later sync; denial is an error body
+     * {code, message, request_id} (401/403/404) thrown as SleException.
+     * The returned grant's tenant/product binding is verified locally.
+     */
     public function forTenant(string $tenantId, ?string $credential = null): LicenseContext
     {
         if ($tenantId === '') {
@@ -400,9 +416,10 @@ class Client
     public function getLimit(string $feature): Limit
     {
         if ($this->grant === null) {
-            return new Limit($feature, allowance: 0, known: false);
+            return new Limit($feature, allowance: 0, known: false,
+                reason: SleException::NO_GRANT);
         }
-        return $this->grant->getLimit($feature);
+        return $this->grant->getLimit($feature, $this->now());
     }
 
     /** Refresh the grant; on transient failure keep the last verified grant
@@ -416,13 +433,18 @@ class Client
                 $tenantId === null ? null : [
                     'product_code' => $this->productCode,
                     'tenant_id' => $tenantId,
+                    'installation_id' => null,
                     'current_revision' => $this->grant?->revision(),
                 ], credential: $credential);
         } catch (SleException $e) {
+            // Stale fallback only while the grant is actually usable
+            // (active/trial/grace). Expired or offline-expired grants are
+            // not revived by a failed sync; hasFeature/getLimit carry the
+            // distinguishing reason.
             if (in_array($e->errorCode,
                     [SleException::SERVICE_UNAVAILABLE, SleException::RATE_LIMITED], true)
                 && $this->grant !== null
-                && $this->grant->stateAt($this->now()) !== SleException::OFFLINE_WINDOW_EXPIRED) {
+                && $this->grant->usableAt($this->now())) {
                 return new SyncResult($this->grant, false, stale: true, reason: $e->errorCode);
             }
             throw $e;
@@ -563,7 +585,7 @@ class Client
         return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
     }
 
-    // Snake-case aliases matching the SRS section 12 operation names.
+    // Snake-case aliases matching the Python library.
     public function for_tenant(string $tenantId, ?string $credential = null): LicenseContext
     {
         return $this->forTenant($tenantId, $credential);

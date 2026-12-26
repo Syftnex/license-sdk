@@ -1,4 +1,4 @@
-name: Release SDKs
+name: Release
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Build Python wheel and sdist, package PHP SDK
+      - name: Build packages
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           grep -q "^version = \"$VERSION\"" python/pyproject.toml
@@ -36,10 +36,10 @@ jobs:
               z.write("WIRE_FORMAT.md", "WIRE_FORMAT.md")
           PY
           cd dist && sha256sum * > SHA256SUMS.txt && ls -la && cat SHA256SUMS.txt
-      - name: Create GitHub Release with SDK packages
+      - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "SLE SDKs $GITHUB_REF_NAME" \
-            --notes "Python SDK (syftnex-sle) wheel + sdist and PHP SDK (syftnex/sle) Composer artifact zip. GitHub Packages has no PyPI or Composer registry, so the SDKs are distributed as release assets; Licensed under Apache License 2.0; see README for install commands."
+            --title "License SDK $GITHUB_REF_NAME" \
+            --notes "Python SDK (syftnex-sle) wheel + sdist and PHP SDK (syftnex/sle) Composer artifact zip. Licensed under the Apache License 2.0. See the README for installation instructions."

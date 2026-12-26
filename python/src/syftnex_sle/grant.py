@@ -1,4 +1,4 @@
-"""Signed grant model, canonical encoding and verification (SRS LIC-03, SDK-02).
+"""Signed grant model, canonical encoding and verification.
 
 Wire format (shared with the PHP SDK and the SLE backend, see
 ``sdks/WIRE_FORMAT.md``)::
@@ -128,8 +128,10 @@ class FeatureDecision:
 
 @dataclass(frozen=True)
 class Limit:
-    """Result of ``get_limit`` (SRS section 12). ``allowance=None`` + policy
-    ``unlimited`` is the explicit unlimited value; ``0`` means no usage."""
+    """Result of ``get_limit``. ``allowance=None`` + policy
+    ``unlimited`` is the explicit unlimited value; ``0`` means no usage.
+    ``reason`` distinguishes a usable grace/trial allowance from an
+    expired/offline one (allowance forced to ``0`` when not usable)."""
 
     feature: str
     unit: str = ""
@@ -137,10 +139,13 @@ class Limit:
     allowance: object = 0  # number, or None when unlimited
     revision: int = 0
     known: bool = True
+    reason: str = OK
 
     @property
     def unlimited(self) -> bool:
-        return self.policy == "unlimited" or self.allowance is None
+        # Allowance is None only for a currently usable unlimited limit;
+        # an expired/offline unlimited limit reports allowance 0.
+        return self.allowance is None
 
 
 @dataclass(frozen=True)
@@ -228,21 +233,34 @@ class Grant:
 
     def state_at(self, now: datetime) -> str:
         """Effective state: active|trial|grace_period|expired|suspended|revoked|
-        offline_window_expired. A failed sync never extends validity (SRS s.11)."""
+        offline_window_expired. A failed sync never extends validity.
+
+        Dates win over the ``grace``/``expired`` label: a grant issued during
+        grace (LIC-05) stays usable until ``grace_until`` even when its
+        ``offline_until`` was clamped to the already-past ``expires_at``
+        (offline deadline earlier than issue). In that case ``grace_until``
+        is the controlling bound. An offline deadline that genuinely falls
+        inside the grace window (after ``expires_at``) still requires a
+        sync once it passes, as does one on an active/perpetual grant."""
         if self.status in ("suspended", "revoked"):
             return self.status
-        if self.status == "expired":
-            return "expired"
         expires, grace, offline = self.expires_at, self.grace_until, self.offline_until
         if expires is not None and now > expires:
             if grace is None or now > grace:
                 return "expired"
             state = GRACE_PERIOD
-        else:
-            state = TRIAL if self.status == "trial" else "active"
+            if offline is not None and offline > expires and now > offline:
+                return OFFLINE_WINDOW_EXPIRED
+            return state
+        if self.status == "expired":
+            return "expired"
+        state = TRIAL if self.status == "trial" else "active"
         if offline is not None and now > offline:
             return OFFLINE_WINDOW_EXPIRED
         return state
+
+    def usable_at(self, now: datetime) -> bool:
+        return self.state_at(now) in ("active", TRIAL, GRACE_PERIOD)
 
     def has_feature(self, feature: str, now: datetime) -> FeatureDecision:
         state = self.state_at(now)
@@ -256,7 +274,7 @@ class Grant:
             return FeatureDecision(False, OFFLINE_WINDOW_EXPIRED, feature)
         known = self.known_features | set(self.limits)
         if feature not in known:
-            # Unknown keys deny new operations (SRS section 12). A key present
+            # Unknown keys deny new operations. A key present
             # only in limits is a meter, not a boolean feature.
             return FeatureDecision(False, UNKNOWN_FEATURE, feature)
         if feature not in self.features:
@@ -264,7 +282,11 @@ class Grant:
         reason = state if state in (GRACE_PERIOD, TRIAL) else OK
         return FeatureDecision(True, reason, feature)
 
-    def get_limit(self, feature: str) -> Limit:
+    def get_limit(self, feature: str, now: datetime = None) -> Limit:
+        """Entitlement limit. With ``now`` (the client always passes its
+        clock) an expired/offline/suspended/revoked grant reports allowance
+        ``0`` with the denying ``reason``; a grace grant reports its real
+        allowance with reason ``grace_period``."""
         entry = self.limits.get(feature)
         if not isinstance(entry, dict):
             return Limit(feature=feature, allowance=0, revision=self.revision, known=False)
@@ -272,6 +294,18 @@ class Grant:
         allowance = entry.get("allowance")
         if policy == "unlimited":
             allowance = None
+        reason = OK
+        if now is not None:
+            state = self.state_at(now)
+            if state in (GRACE_PERIOD, TRIAL):
+                reason = state
+            elif state != "active":
+                reason = {
+                    "expired": LICENSE_EXPIRED,
+                    "suspended": LICENSE_SUSPENDED,
+                    "revoked": LICENSE_REVOKED,
+                }.get(state, state)
+                allowance = 0
         return Limit(
             feature=feature,
             unit=str(entry.get("unit") or ""),
@@ -279,6 +313,7 @@ class Grant:
             allowance=allowance,
             revision=self.revision,
             known=True,
+            reason=reason,
         )
 
 

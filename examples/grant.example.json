@@ -1,5 +1,5 @@
 {
-  "_comment": "Example signed grant shared by the Python and PHP SDKs, in the SLE backend wire format. Signed with the RFC 8032 test key (seed in python/tests/helpers.py) - TEST ONLY, never trust in production. Tests evaluate it at 2026-12-27T12:00:00Z.",
+  "_comment": "Signed example grant for development and tests. The signing key is the RFC 8032 test key in python/tests/helpers.py; do not use it in production.",
   "public_keys": {
     "sle-test-1": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
   },
@@ -8,7 +8,7 @@
     "key_id": "sle-test-1",
     "payload": {
       "license_id": "lic_01JXYZ",
-      "product": "hr-payroll",
+      "product": "example-product",
       "tenant_id": "ten_01JABC",
       "deployment": "self_hosted",
       "installation_id": "inst-1",
@@ -52,6 +52,6 @@
       "update_channel": "stable",
       "max_eligible_version": null
     },
-    "signature": "7hM/cs8B6DT+8v8R9z8H4CJ2gOWpMUJq29RwCfpSwDg2xUv68YxThvc7tjYboTgoJ5p42c4Quphzh4eB2YjnDg=="
+    "signature": "lQe+pOFHKD7AfOaWbbum6Qlp/tFlHHQkB+/KszZePCJgd4SpWungVefXI3FepFZy/D5dLZ60AtPQPK85+PvyCw=="
   }
 }

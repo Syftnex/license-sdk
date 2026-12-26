@@ -12,7 +12,7 @@ license = { text = "Apache-2.0" }
 classifiers = ["License :: OSI Approved :: Apache Software License"]
 # No hard dependencies: transport is stdlib urllib and Ed25519 verification
 # falls back to a bundled pure-Python verifier. Installing the `crypto` extra
-# uses the maintained `cryptography` library instead (SRS SDK-02 preference).
+# uses the maintained `cryptography` library instead.
 dependencies = []
 
 [project.optional-dependencies]

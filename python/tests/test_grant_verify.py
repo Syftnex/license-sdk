@@ -7,7 +7,7 @@ from datetime import timedelta
 from helpers import NOW, PUBLIC_KEYS, TEST_KEY_ID, iso, make_payload, make_signed, public_key
 from syftnex_sle import SleError, verify_grant
 from syftnex_sle._ed25519 import _pure_verify, verify
-from syftnex_sle.grant import b64url_encode
+from syftnex_sle.grant import b64url_encode, canonical_json
 
 
 class Ed25519VectorTest(unittest.TestCase):
@@ -27,7 +27,7 @@ class GrantVerifyTest(unittest.TestCase):
     def test_valid_grant(self):
         grant = verify_grant(make_signed(), PUBLIC_KEYS, now=NOW)
         self.assertEqual(grant.revision, 3)
-        self.assertEqual(grant.product_code, "hr-payroll")
+        self.assertEqual(grant.product_code, "example-product")
 
     def test_tampered_payload_rejected(self):
         signed = make_signed()
@@ -64,7 +64,7 @@ class GrantVerifyTest(unittest.TestCase):
             example = json.load(handle)
         grant = verify_grant(example["signed_grant"], example["public_keys"],
                              now=NOW)
-        self.assertEqual(grant.product_code, "hr-payroll")
+        self.assertEqual(grant.product_code, "example-product")
         self.assertTrue(grant.has_feature("payroll", NOW).allowed)
 
 
@@ -88,6 +88,79 @@ class GrantStateTest(unittest.TestCase):
         unknown = grant.get_limit("nope")
         self.assertFalse(unknown.known)
         self.assertEqual(unknown.allowance, 0)
+
+    def test_canonical_float_quantities_and_round_trip(self):
+        # PHP must reproduce these exact bytes (JSON_PRESERVE_ZERO_FRACTION,
+        # AT-05): 45.0 stays "45.0", 0.5 stays "0.5", int 45 stays "45".
+        self.assertEqual(
+            canonical_json({"allowance": 45.0, "quantity": 0.5, "n": 45}),
+            b'{"allowance":45.0,"n":45,"quantity":0.5}')
+        signed = make_signed(limits={
+            "active_employees": {"unit": "employees", "policy": "hard",
+                                 "allowance": 45.0, "ceiling": None,
+                                 "quantity": 0.5}})
+        # Serialize to text / plain dict and reload (cached-grant restart
+        # path): floats must survive and the signature must still verify.
+        reloaded = json.loads(json.dumps(signed))
+        self.assertIsInstance(
+            reloaded["payload"]["limits"]["active_employees"]["allowance"],
+            float)
+        grant = verify_grant(reloaded, PUBLIC_KEYS, now=NOW)
+        self.assertEqual(grant.get_limit("active_employees", NOW).allowance, 45.0)
+
+    def test_grace_grant_issued_during_grace_offline_before_issue(self):
+        # LIC-05/AT-06: issued during grace with offline_until clamped to
+        # the already-past expires_at (earlier than issued_at). The valid
+        # grace grant must not be rejected as offline-expired.
+        for label in ("grace", "expired"):
+            grant = self.grant(
+                state=label,
+                issued_at=iso(NOW - timedelta(hours=1)),
+                expires_at=iso(NOW - timedelta(days=1)),
+                grace_until=iso(NOW + timedelta(days=14)),
+                offline_until=iso(NOW - timedelta(days=1)))
+            self.assertEqual(grant.state_at(NOW), "grace_period", label)
+            decision = grant.has_feature("payroll", NOW)
+            self.assertTrue(decision.allowed, label)
+            self.assertEqual(decision.reason, "grace_period", label)
+            limit = grant.get_limit("active_employees", NOW)
+            self.assertEqual((limit.allowance, limit.reason), (45.0, "grace_period"))
+
+    def test_grace_with_genuine_offline_deadline_passed(self):
+        # Offline deadline genuinely inside the grace window: once it
+        # passes a sync is required; stale grace access is denied as
+        # offline-expired, distinct from license expiry.
+        grant = self.grant(
+            state="grace",
+            issued_at=iso(NOW - timedelta(days=10)),
+            expires_at=iso(NOW - timedelta(days=1)),
+            grace_until=iso(NOW + timedelta(days=14)),
+            offline_until=iso(NOW - timedelta(hours=12)))
+        decision = grant.has_feature("payroll", NOW)
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason, "offline_window_expired")
+        limit = grant.get_limit("active_employees", NOW)
+        self.assertEqual((limit.allowance, limit.reason),
+                         (0, "offline_window_expired"))
+
+    def test_expiry_and_perpetual_limits(self):
+        expired = self.grant(expires_at=iso(NOW - timedelta(days=20)),
+                             grace_until=iso(NOW - timedelta(days=5)),
+                             offline_until=iso(NOW + timedelta(days=7)))
+        self.assertEqual(expired.has_feature("payroll", NOW).reason,
+                         "license_expired")
+        limit = expired.get_limit("active_employees", NOW)
+        self.assertEqual((limit.allowance, limit.reason), (0, "license_expired"))
+        self.assertFalse(expired.get_limit("storage_gb", NOW).unlimited)
+
+        # Perpetual runtime rights with expired maintenance (LIC-06):
+        # features/limits stay usable; can_update is checked at client level.
+        perpetual = self.grant(expires_at=None, grace_until=None,
+                               updates_until=iso(NOW - timedelta(days=1)))
+        decision = perpetual.has_feature("payroll", NOW)
+        self.assertTrue(decision.allowed)
+        self.assertEqual(decision.reason, "ok")
+        self.assertEqual(perpetual.get_limit("active_employees", NOW).allowance, 45.0)
 
     def test_expiry_grace_offline_suspended(self):
         expired = self.grant(expires_at=iso(NOW - timedelta(days=20)),

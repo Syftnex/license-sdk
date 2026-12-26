@@ -15,7 +15,9 @@ final class FeatureDecision
 }
 
 /** Result of getLimit(). allowance === null with policy "unlimited" is the
- *  explicit unlimited value; 0 means no usage (SRS section 12). */
+ *  explicit unlimited value; 0 means no usage. reason
+ *  distinguishes a usable grace/trial allowance from an expired/offline
+ *  one (allowance forced to 0 when not usable). */
 final class Limit
 {
     public function __construct(
@@ -25,12 +27,15 @@ final class Limit
         public readonly int|float|null $allowance = 0,
         public readonly int $revision = 0,
         public readonly bool $known = true,
+        public readonly string $reason = SleException::OK,
     ) {
     }
 
     public function unlimited(): bool
     {
-        return $this->policy === 'unlimited' || $this->allowance === null;
+        // Allowance is null only for a currently usable unlimited limit;
+        // an expired/offline unlimited limit reports allowance 0.
+        return $this->allowance === null;
     }
 }
 
@@ -46,7 +51,7 @@ final class UpdateDecision
 }
 
 /**
- * A verified signed grant (SRS LIC-03). Payload stays a stdClass so empty
+ * A verified signed grant. Payload stays a stdClass so empty
  * objects ({}) are never confused with empty lists ([]) during canonical
  * re-encoding for signature verification.
  */
@@ -159,28 +164,46 @@ final class Grant
     /**
      * Effective state at $now: active|trial|grace_period|expired|suspended|
      * revoked|offline_window_expired. A failed sync never extends validity.
+     *
+     * Dates win over the grace/expired label: a grant issued during grace
+     * (LIC-05) stays usable until grace_until even when its offline_until
+     * was clamped to the already-past expires_at (offline deadline earlier
+     * than issue); grace_until is then the controlling bound. An offline
+     * deadline genuinely inside the grace window (after expires_at) still
+     * requires a sync once it passes, as does one on an active/perpetual
+     * grant.
      */
     public function stateAt(\DateTimeImmutable $now): string
     {
         $status = $this->status();
-        if ($status === 'suspended' || $status === 'revoked' || $status === 'expired') {
+        if ($status === 'suspended' || $status === 'revoked') {
             return $status;
         }
         $expires = $this->expiresAt();
+        $offline = $this->offlineUntil();
         if ($expires !== null && $now > $expires) {
             $grace = $this->graceUntil();
             if ($grace === null || $now > $grace) {
                 return 'expired';
             }
-            $state = SleException::GRACE_PERIOD;
-        } else {
-            $state = $status === 'trial' ? SleException::TRIAL : 'active';
+            if ($offline !== null && $offline > $expires && $now > $offline) {
+                return SleException::OFFLINE_WINDOW_EXPIRED;
+            }
+            return SleException::GRACE_PERIOD;
         }
-        $offline = $this->offlineUntil();
+        if ($status === 'expired') {
+            return 'expired';
+        }
         if ($offline !== null && $now > $offline) {
             return SleException::OFFLINE_WINDOW_EXPIRED;
         }
-        return $state;
+        return $status === 'trial' ? SleException::TRIAL : 'active';
+    }
+
+    public function usableAt(\DateTimeImmutable $now): bool
+    {
+        return in_array($this->stateAt($now),
+            ['active', SleException::TRIAL, SleException::GRACE_PERIOD], true);
     }
 
     public function hasFeature(string $feature, \DateTimeImmutable $now): FeatureDecision
@@ -198,7 +221,7 @@ final class Grant
         $limits = $this->payload->limits ?? new \stdClass();
         $known = array_merge($this->knownFeatures(), array_keys(get_object_vars($limits)));
         if (!in_array($feature, $known, true)) {
-            // Unknown keys deny new operations (SRS section 12).
+            // Unknown keys deny new operations.
             return new FeatureDecision(false, SleException::UNKNOWN_FEATURE, $feature);
         }
         if (!in_array($feature, $this->features(), true)) {
@@ -209,7 +232,13 @@ final class Grant
         return new FeatureDecision(true, $reason, $feature);
     }
 
-    public function getLimit(string $feature): Limit
+    /**
+     * Entitlement limit. With $now (the client always passes its clock) an
+     * expired/offline/suspended/revoked grant reports allowance 0 with the
+     * denying reason; a grace grant reports its real allowance with reason
+     * grace_period.
+     */
+    public function getLimit(string $feature, ?\DateTimeImmutable $now = null): Limit
     {
         $limits = $this->payload->limits ?? new \stdClass();
         $entry = $limits->{$feature} ?? null;
@@ -221,6 +250,21 @@ final class Grant
         if ($policy === 'unlimited') {
             $allowance = null;
         }
+        $reason = SleException::OK;
+        if ($now !== null) {
+            $state = $this->stateAt($now);
+            if ($state === SleException::GRACE_PERIOD || $state === SleException::TRIAL) {
+                $reason = $state;
+            } elseif ($state !== 'active') {
+                $reason = match ($state) {
+                    'expired' => SleException::LICENSE_EXPIRED,
+                    'suspended' => SleException::LICENSE_SUSPENDED,
+                    'revoked' => SleException::LICENSE_REVOKED,
+                    default => $state,
+                };
+                $allowance = 0;
+            }
+        }
         return new Limit(
             $feature,
             unit: (string) ($entry->unit ?? ''),
@@ -228,6 +272,7 @@ final class Grant
             allowance: $allowance === null ? null : $allowance + 0,
             revision: $this->revision(),
             known: true,
+            reason: $reason,
         );
     }
 
@@ -255,8 +300,11 @@ final class Grant
                 static fn ($item) => self::canonicalJson($item), $value)) . ']';
         }
         // Scalars: JSON_UNESCAPED_SLASHES only; unicode stays \uXXXX-escaped,
-        // matching Python ensure_ascii. Floats keep ".0" like Python.
-        $encoded = json_encode($value, JSON_UNESCAPED_SLASHES);
+        // matching Python ensure_ascii. JSON_PRESERVE_ZERO_FRACTION keeps
+        // 45.0 as "45.0" like Python json.dumps; without it PHP writes 45
+        // and signature verification of a shared grant fails (AT-05).
+        $encoded = json_encode($value,
+            JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);
         if ($encoded === false) {
             throw new GrantVerificationException(
                 SleException::INVALID_SIGNATURE, 'grant payload is not encodable');
@@ -307,7 +355,7 @@ final class Grant
      * @param array<string,mixed> $signed decoded signed grant (objects preserved)
      * @param array<string,string> $publicKeys versioned trusted key set {key_id: key};
      *        keeping the previous key in the set is what makes rotation across
-     *        an offline interval work (SRS SDK-02).
+     *        an offline interval work.
      */
     public static function verify(
         array $signed,
@@ -320,7 +368,11 @@ final class Grant
     ): Grant {
         $payload = $signed['payload'] ?? $signed['grant'] ?? null;
         if (is_array($payload)) {
-            $payload = json_decode((string) json_encode($payload));
+            // Array-converted payload (e.g. json_decode(..., true) by the
+            // caller): preserve zero fraction so 45.0 does not degrade to
+            // int 45 before canonical re-encoding (AT-05).
+            $payload = json_decode((string) json_encode(
+                $payload, JSON_PRESERVE_ZERO_FRACTION));
         }
         if (!$payload instanceof \stdClass) {
             throw new GrantVerificationException(

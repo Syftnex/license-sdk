@@ -1,4 +1,4 @@
-"""Stable error vocabulary shared by the Python and PHP SDKs (SRS SDK-01)."""
+"""Stable error vocabulary shared by the Python and PHP SDKs."""
 
 # Reason / error codes. These strings are part of the wire contract; do not rename.
 OK = "ok"
@@ -48,7 +48,7 @@ _RECOVERY = {
 
 
 class SleError(Exception):
-    """An SDK failure with a stable machine-readable ``code`` (SRS SDK-01/API-02)."""
+    """An SDK failure with a stable machine-readable ``code``."""
 
     def __init__(self, code, message="", *, status=None, request_id=None, retryable=False):
         self.code = code
@@ -60,7 +60,7 @@ class SleError(Exception):
 
     @property
     def recovery(self):
-        """Safe recovery action to show an operator (SRS SDK-01)."""
+        """Safe recovery action to show an operator."""
         return _RECOVERY.get(self.code, "Contact Syftnex support with the request ID if shown.")
 
 

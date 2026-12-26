@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Syftnex\Sle;
 
 /**
- * SDK failure with a stable machine-readable code (SRS SDK-01 / API-02).
+ * SDK failure with a stable machine-readable code.
  * The code strings are part of the wire contract shared with the Python SDK;
  * do not rename them.
  */
@@ -66,7 +66,7 @@ class SleException extends \RuntimeException
         parent::__construct($errorCode . ': ' . ($message !== '' ? $message : $errorCode));
     }
 
-    /** Safe recovery action to show an operator (SRS SDK-01). */
+    /** Safe recovery action to show an operator. */
     public function recovery(): string
     {
         return self::RECOVERY[$this->errorCode]

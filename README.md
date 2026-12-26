@@ -1,33 +1,30 @@
-# Syftnex License Engine SDKs
+# License SDK
 
-Python (`python/`, for HR) and PHP (`php/`, for CRM) packages implementing
-the SRS §12 contract: `activate`, `for_tenant`/`forTenant`, `has_feature`,
-`get_limit`, `sync`, `report_usage`, `can_update`, `deactivate`, with local
-Ed25519 signed-grant verification.
+Client libraries for the Syftnex License Engine, available for Python and PHP.
 
-Shared wire format, endpoints and error codes: [WIRE_FORMAT.md](WIRE_FORMAT.md).
-Shared example grant: [examples/grant.example.json](examples/grant.example.json)
-(test key only — never trust it in production).
+Both libraries cover the same operations: activation, feature and limit
+checks, grant synchronisation, usage reporting, update eligibility and
+deactivation. License grants are signed with Ed25519 and verified locally,
+so a product can keep working within its offline window when the license
+service is unreachable.
 
-Tests: Python `cd python/tests && python3 -m unittest discover -v`
-(stdlib only; also runs under pytest). PHP `php php/tests/run.php`
-(needs ext-sodium).
+| Package | Directory | Requirements |
+| --- | --- | --- |
+| `syftnex-sle` | [`python/`](python/) | Python 3.10 or later |
+| `syftnex/sle` | [`php/`](php/) | PHP 8.1 or later, ext-sodium, ext-json |
 
-## Install
+## Installation
 
-GitHub Packages does not host Python (PyPI) or PHP (Composer) packages —
-its registries are npm, RubyGems, Maven, Gradle, NuGet and Docker — so the
-SDKs are published as GitHub Release assets on this repository (download with an account that has access, e.g. `gh release download`).
+Download the package for your language from the
+[latest release](https://github.com/Syftnex/license-sdk/releases/latest).
 
-Python (HR):
+Python:
 
 ```bash
-pip install "git+https://github.com/Syftnex/syftnex-sle-sdk.git@v1.0.1#subdirectory=python"
-# or from the downloaded wheel:
 pip install syftnex_sle-1.0.1-py3-none-any.whl
 ```
 
-PHP (CRM): download `syftnex-sle-php-1.0.1.zip` from the release, then use it
+PHP: place `syftnex-sle-php-1.0.1.zip` in a `packages/` directory and add it
 as a Composer artifact repository:
 
 ```json
@@ -37,8 +34,22 @@ as a Composer artifact repository:
 }
 ```
 
-Place the zip in `packages/` and run `composer update syftnex/sle`.
+Then run `composer update syftnex/sle`.
+
+## Documentation
+
+- [Python](python/README.md)
+- [PHP](php/README.md)
+- [Wire format](WIRE_FORMAT.md) — grant structure, endpoints and error codes
+  shared by both libraries
+
+## Tests
+
+```bash
+cd python/tests && python3 -m unittest discover -v
+php php/tests/run.php
+```
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](LICENSE).

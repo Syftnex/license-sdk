@@ -1,4 +1,4 @@
-"""Ed25519 verification (SRS SDK-02).
+"""Ed25519 verification.
 
 Uses the maintained ``cryptography`` library when installed. Falls back to a
 small pure-Python RFC 8032 verifier so the SDK also works in minimal

@@ -1,9 +1,9 @@
-"""SLE client implementing the SRS section 12 SDK contract.
+"""Syftnex License Engine client.
 
 Operations: ``activate``, ``for_tenant``, ``has_feature``, ``get_limit``,
 ``sync``, ``report_usage``, ``can_update``, ``deactivate``.
 
-Only product backends may use this client (SRS ARC-01): never expose the
+Only product backends may use this client: never expose the
 installation/product credential or a raw tenant ID from a browser to it.
 ``for_tenant`` therefore takes tenant context the server has already verified.
 """
@@ -25,11 +25,11 @@ from .errors import (
     CONFLICT,
     FORBIDDEN,
     INVALID_REQUEST,
+    LICENSE_REVOKED,
     LICENSE_SUSPENDED,
     MAINTENANCE_EXPIRED,
     NO_GRANT,
     NOT_FOUND,
-    OFFLINE_WINDOW_EXPIRED,
     OK,
     OLDER_REVISION,
     PENDING_RELEASE,
@@ -125,7 +125,7 @@ class SleClient:
     ``credential``: installation credential (after activate) or, for cloud,
     the product service credential. ``cache_path``: optional JSON state file
     (grant + credential) written atomically with 0600 permissions; restrict it
-    to the product service identity (SRS section 23).
+    to the product service identity.
     ``transport``: injectable ``(method, url, headers, body, timeout) ->
     (status, headers, json_dict)`` for tests / custom HTTP stacks.
     """
@@ -332,7 +332,16 @@ class SleClient:
     def for_tenant(self, tenant_id, *, credential=None) -> "LicenseContext":
         """Load the cloud grant for a server-verified tenant (never a raw
         workspace ID taken from the browser). Returns a scoped context whose
-        checks are bound to that tenant."""
+        checks are bound to that tenant.
+
+        Wire contract: ``POST /v1/licenses/sync`` with
+        ``{product_code, tenant_id, installation_id: null, current_revision}``
+        and the product service credential (``credential`` here, else the
+        client's) as ``Authorization: Bearer``. Success is ``{grant: <signed
+        tenant-scoped grant>}`` (``installation_id: null``) or
+        ``{unchanged: true}`` on a later sync; denial is an error body
+        ``{code, message, request_id}`` (401/403/404) raised as SleError.
+        The returned grant's tenant/product binding is verified locally."""
         if not tenant_id:
             raise SleError(INVALID_REQUEST, "tenant_id is required")
         context = LicenseContext(self, str(tenant_id), credential=credential)
@@ -346,8 +355,9 @@ class SleClient:
 
     def get_limit(self, feature) -> Limit:
         if self._grant is None:
-            return Limit(feature=feature, allowance=0, known=False)
-        return self._grant.get_limit(feature)
+            return Limit(feature=feature, allowance=0, known=False,
+                         reason=NO_GRANT)
+        return self._grant.get_limit(feature, self._clock())
 
     def sync(self, *, tenant_id=None, credential=None) -> SyncResult:
         """Refresh the grant. On a transient failure the last verified grant is
@@ -356,13 +366,18 @@ class SleClient:
         # cloud product-service form (see WIRE_FORMAT.md).
         body = None if tenant_id is None else {
             "product_code": self.product_code, "tenant_id": tenant_id,
+            "installation_id": None,
             "current_revision": self._grant.revision if self._grant else None}
         try:
             payload = self._request("POST", "/v1/licenses/sync", body,
                                     credential=credential)
         except SleError as exc:
+            # Stale fallback only while the grant is actually usable
+            # (active/trial/grace). Expired or offline-expired grants are
+            # not revived by a failed sync; has_feature/get_limit carry
+            # the distinguishing reason.
             if exc.code in (SERVICE_UNAVAILABLE, RATE_LIMITED) and self._grant is not None \
-                    and self._grant.state_at(self._clock()) != OFFLINE_WINDOW_EXPIRED:
+                    and self._grant.usable_at(self._clock()):
                 return SyncResult(self._grant, changed=False, stale=True, reason=exc.code)
             raise
         signed = self._signed_grant_from(payload)
@@ -371,7 +386,7 @@ class SleClient:
                 return SyncResult(self._grant, changed=False)
             status = payload.get("status")
             if status in ("suspended", "revoked"):
-                raise SleError(LICENSE_SUSPENDED if status == "suspended" else "revoked",
+                raise SleError(LICENSE_SUSPENDED if status == "suspended" else LICENSE_REVOKED,
                                f"license is {status}")
             raise SleError(SERVICE_UNAVAILABLE, "sync response missing signed grant")
         grant, changed = self._accept_grant(signed, tenant_id=tenant_id if tenant_id is not None else self._tenant_id)
@@ -484,12 +499,25 @@ class LicenseContext:
         body = {"product_code": client.product_code, "tenant_id": self.tenant_id,
                 "installation_id": None,
                 "current_revision": self._grant.revision if self._grant else None}
-        payload = client._request("POST", "/v1/licenses/sync", body,
-                                  credential=self._credential)
+        try:
+            payload = client._request("POST", "/v1/licenses/sync", body,
+                                      credential=self._credential)
+        except SleError as exc:
+            if exc.code in (SERVICE_UNAVAILABLE, RATE_LIMITED) \
+                    and self._grant is not None \
+                    and self._grant.usable_at(client.now()):
+                return SyncResult(self._grant, changed=False, stale=True,
+                                  reason=exc.code)
+            raise
         signed = client._signed_grant_from(payload)
         if signed is None:
             if payload.get("unchanged") and self._grant is not None:
                 return SyncResult(self._grant, changed=False)
+            status = payload.get("status")
+            if status in ("suspended", "revoked"):
+                raise SleError(
+                    LICENSE_SUSPENDED if status == "suspended" else LICENSE_REVOKED,
+                    f"license is {status}")
             raise SleError(SERVICE_UNAVAILABLE, "sync response missing signed grant")
         grant = verify_grant(signed, client.public_keys,
                              expected_product=client.product_code,
@@ -507,8 +535,9 @@ class LicenseContext:
 
     def get_limit(self, feature) -> Limit:
         if self._grant is None:
-            return Limit(feature=feature, allowance=0, known=False)
-        return self._grant.get_limit(feature)
+            return Limit(feature=feature, allowance=0, known=False,
+                         reason=NO_GRANT)
+        return self._grant.get_limit(feature, self._client.now())
 
     def report_usage(self, meter_code, quantity, **kwargs) -> UsageResult:
         kwargs.setdefault("tenant_id", self.tenant_id)

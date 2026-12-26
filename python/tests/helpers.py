@@ -90,7 +90,7 @@ def iso(value):
 def make_payload(**overrides):
     payload = {
         "license_id": "lic_01JXYZ",
-        "product": "hr-payroll",
+        "product": "example-product",
         "tenant_id": "ten_01JABC",
         "deployment": "self_hosted",
         "installation_id": "inst-1",

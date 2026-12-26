@@ -1,4 +1,4 @@
-"""Syftnex License Engine (SLE) Python SDK — SRS section 12 contract."""
+"""Syftnex License Engine Python SDK."""
 
 from .client import (
     ActivationResult,

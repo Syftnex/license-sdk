@@ -11,7 +11,7 @@ def client(transport, **kwargs):
     kwargs.setdefault("clock", lambda: NOW)
     kwargs.setdefault("sleep", lambda _s: None)
     kwargs.setdefault("jitter", lambda _a, _b: 0)
-    return SleClient("https://license.syftnex.com", "hr-payroll", PUBLIC_KEYS,
+    return SleClient("https://license.syftnex.com", "example-product", PUBLIC_KEYS,
                      transport=transport, **kwargs)
 
 
@@ -113,18 +113,114 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(attempts["n"], 3)
 
 
+def client_with_grant(signed, handler=None, **kwargs):
+    """Client activated with a specific grant; handler serves later calls."""
+    def dispatch(method, path, body, headers):
+        if path.endswith("/licenses/activate"):
+            return 200, {"installation_id": "inst-1",
+                         "installation_credential": "cred-1",
+                         "grant": signed, "retry": False}
+        return handler(method, path, body, headers)
+    transport = FakeTransport(dispatch)
+    sdk = client(transport, **kwargs)
+    sdk.activate("act-secret", installation_id="inst-1")
+    return sdk, transport
+
+
+GRACE_GRANT = dict(
+    state="grace", issued_at=iso(NOW - timedelta(hours=1)),
+    expires_at=iso(NOW - timedelta(days=1)),
+    grace_until=iso(NOW + timedelta(days=14)),
+    offline_until=iso(NOW - timedelta(days=1)))  # before issue (AT-06)
+
+
+class GraceSyncTest(unittest.TestCase):
+    def test_grace_sync_stale_then_renewal(self):
+        mode = {"fail": True}
+
+        def handler(method, path, body, headers):
+            if mode["fail"]:
+                raise SleError("service_unavailable", "down", retryable=True)
+            return 200, {"grant": make_signed(revision=4)}  # renewed, active
+        sdk, _ = client_with_grant(make_signed(**GRACE_GRANT), handler)
+        decision = sdk.has_feature("payroll")
+        self.assertTrue(decision.allowed)
+        self.assertEqual(decision.reason, "grace_period")
+        self.assertEqual(sdk.get_limit("active_employees").reason, "grace_period")
+        # Failed sync keeps the usable grace grant (stale), not a denial.
+        result = sdk.sync()
+        self.assertTrue(result.stale)
+        self.assertTrue(sdk.has_feature("payroll").allowed)
+        # Renewal replaces grace with active rights.
+        mode["fail"] = False
+        result = sdk.sync()
+        self.assertTrue(result.changed)
+        self.assertEqual(sdk.has_feature("payroll").reason, "ok")
+        self.assertEqual(sdk.get_limit("active_employees").allowance, 45.0)
+
+    def test_expired_sync_not_revived_by_failure(self):
+        def handler(method, path, body, headers):
+            raise SleError("service_unavailable", "down", retryable=True)
+        sdk, _ = client_with_grant(make_signed(
+            state="expired", expires_at=iso(NOW - timedelta(days=20)),
+            grace_until=iso(NOW - timedelta(days=5))), handler)
+        self.assertEqual(sdk.has_feature("payroll").reason, "license_expired")
+        limit = sdk.get_limit("active_employees")
+        self.assertEqual((limit.allowance, limit.reason), (0, "license_expired"))
+        with self.assertRaises(SleError):
+            sdk.sync()
+
+    def test_perpetual_expired_maintenance(self):
+        sdk, _ = client_with_grant(make_signed(
+            expires_at=None, grace_until=None,
+            updates_until=iso(NOW - timedelta(days=1))))
+        self.assertTrue(sdk.has_feature("payroll").allowed)
+        self.assertEqual(sdk.get_limit("active_employees").allowance, 45.0)
+        self.assertEqual(sdk.can_update("2.0.0", release_date=NOW).reason,
+                         "maintenance_expired")
+
+
 class TenantTest(unittest.TestCase):
     def test_for_tenant_scopes_checks(self):
         def handler(method, path, body, headers):
-            self.assertEqual(body["tenant_id"], "ten_01JABC")
             return 200, {"grant": make_signed(
                 deployment="cloud", installation_id=None)}
-        sdk = client(FakeTransport(handler), credential="product-cred")
+        transport = FakeTransport(handler)
+        sdk = client(transport, credential="product-cred")
         context = sdk.for_tenant("ten_01JABC")
         self.assertTrue(context.has_feature("attendance").allowed)
         self.assertEqual(context.get_limit("active_employees").allowance, 45)
         # Tenant grant does not leak into the client's own binding.
         self.assertIsNone(sdk.grant)
+        # Exact cloud contract the backend endpoint must match.
+        request = transport.requests[0]
+        self.assertTrue(request["path"].endswith("/licenses/sync"))
+        self.assertEqual(request["body"], {
+            "product_code": "example-product", "tenant_id": "ten_01JABC",
+            "installation_id": None, "current_revision": None})
+        self.assertEqual(request["headers"]["Authorization"],
+                         "Bearer product-cred")
+
+    def test_for_tenant_denied_and_binding_mismatch(self):
+        def denied(method, path, body, headers):
+            return 403, {"code": "forbidden", "message": "tenant not entitled",
+                         "request_id": "req-9"}
+        sdk = client(FakeTransport(denied), credential="product-cred")
+        with self.assertRaises(SleError) as ctx:
+            sdk.for_tenant("ten_01JABC")
+        self.assertEqual(ctx.exception.code, "forbidden")
+        self.assertEqual(ctx.exception.status, 403)
+        self.assertIsNone(sdk.grant)
+        self.assertEqual(sdk.has_feature("payroll").reason, "no_grant")
+
+        def wrong_tenant(method, path, body, headers):
+            return 200, {"grant": make_signed(
+                deployment="cloud", installation_id=None,
+                tenant_id="ten_other")}
+        sdk2 = client(FakeTransport(wrong_tenant), credential="product-cred")
+        with self.assertRaises(SleError) as ctx2:
+            sdk2.for_tenant("ten_01JABC")
+        self.assertEqual(ctx2.exception.code, "binding_mismatch")
 
 
 class UsageUpdateDeactivateTest(unittest.TestCase):
@@ -183,9 +279,15 @@ class CacheTest(unittest.TestCase):
             cache = os.path.join(tmp, "sle-state.json")
             sdk, _ = activated(cache_path=cache)
             self.assertEqual(oct(os.stat(cache).st_mode)[-3:], "600")
+            with open(cache, encoding="utf-8") as handle:
+                # Float quantities survive on disk (45.0, not 45) so the
+                # cached grant still verifies after a restart (AT-05).
+                self.assertIn('"allowance": 45.0', handle.read())
             restored = client(FakeTransport(lambda *a: (200, {})), cache_path=cache)
             self.assertEqual(restored.credential, "cred-1")
             self.assertTrue(restored.has_feature("payroll").allowed)
+            self.assertIsInstance(
+                restored.get_limit("active_employees").allowance, float)
 
             with open(cache, encoding="utf-8") as handle:
                 state = handle.read().replace('"payroll"', '"loans"')
@@ -197,6 +299,30 @@ class CacheTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ActivateRetrySeatTest(unittest.TestCase):
+    def test_retry_same_binding_consumes_no_seat(self):
+        seats = {}  # instance_uuid -> installation_id, fake backend
+
+        def handler(method, path, body, headers):
+            binding = body["instance_uuid"]
+            if binding in seats:  # same-binding retry: no new seat/credential
+                return 200, {"installation_id": seats[binding],
+                             "grant": make_signed(), "retry": True}
+            seats[binding] = "inst-1"
+            return 200, {"installation_id": "inst-1",
+                         "installation_credential": "cred-1",
+                         "grant": make_signed(), "retry": False}
+        transport = FakeTransport(handler)
+        sdk = client(transport)
+        first = sdk.activate("act-secret", instance_uuid="uuid-1")
+        retry = sdk.activate("act-secret", instance_uuid="uuid-1")
+        self.assertEqual(len(seats), 1)
+        self.assertEqual(retry.installation_id, first.installation_id)
+        self.assertEqual(retry.installation_credential, "cred-1")
+        keys = [r["headers"]["Idempotency-Key"] for r in transport.requests]
+        self.assertEqual(keys[0], keys[1])
 
 
 class ActivateRetryCredentialTest(unittest.TestCase):
