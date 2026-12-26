@@ -33,3 +33,5 @@ ctx.has_feature("attendance")
 
 Decisions carry a stable `reason` code; failures raise `SleError` with
 `.code` and a safe `.recovery` action. See `../WIRE_FORMAT.md`.
+
+License: Apache License 2.0 — see [LICENSE](LICENSE).

@@ -34,3 +34,5 @@ Snake-case aliases (`has_feature`, `get_limit`, …) match the SRS operation
 names. Decisions carry a stable `reason` code; failures throw `SleException`
 with `errorCode` and a safe `recovery()` action. See `../WIRE_FORMAT.md`.
 Tests: `php tests/run.php`.
+
+License: Apache License 2.0 — see [LICENSE](LICENSE).

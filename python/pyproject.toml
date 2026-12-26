@@ -4,11 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "syftnex-sle"
-version = "1.0.0"
+version = "1.0.1"
 description = "Syftnex License Engine (SLE) Python SDK: activation, signed grants, feature/limit checks, sync, usage reporting"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Proprietary - Syftnex" }
+license = { text = "Apache-2.0" }
+classifiers = ["License :: OSI Approved :: Apache Software License"]
 # No hard dependencies: transport is stdlib urllib and Ed25519 verification
 # falls back to a bundled pure-Python verifier. Installing the `crypto` extra
 # uses the maintained `cryptography` library instead (SRS SDK-02 preference).

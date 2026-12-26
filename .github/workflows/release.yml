@@ -32,6 +32,7 @@ jobs:
               for p in sorted(Path("php/src").glob("*.php")):
                   z.write(p, f"src/{p.name}")
               z.write("php/README.md", "README.md")
+              z.write("php/LICENSE", "LICENSE")
               z.write("WIRE_FORMAT.md", "WIRE_FORMAT.md")
           PY
           cd dist && sha256sum * > SHA256SUMS.txt && ls -la && cat SHA256SUMS.txt
@@ -41,4 +42,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "SLE SDKs $GITHUB_REF_NAME" \
-            --notes "Python SDK (syftnex-sle) wheel + sdist and PHP SDK (syftnex/sle) Composer artifact zip. GitHub Packages has no PyPI or Composer registry, so the SDKs are distributed as release assets; see README for install commands."
+            --notes "Python SDK (syftnex-sle) wheel + sdist and PHP SDK (syftnex/sle) Composer artifact zip. GitHub Packages has no PyPI or Composer registry, so the SDKs are distributed as release assets; Licensed under Apache License 2.0; see README for install commands."
