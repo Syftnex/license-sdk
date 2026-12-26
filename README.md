@@ -12,3 +12,30 @@ Shared example grant: [examples/grant.example.json](examples/grant.example.json)
 Tests: Python `cd python/tests && python3 -m unittest discover -v`
 (stdlib only; also runs under pytest). PHP `php php/tests/run.php`
 (needs ext-sodium).
+
+## Install
+
+GitHub Packages does not host Python (PyPI) or PHP (Composer) packages —
+its registries are npm, RubyGems, Maven, Gradle, NuGet and Docker — so the
+SDKs are published as GitHub Release assets on this repository (private;
+download with an account that has access, e.g. `gh release download`).
+
+Python (HR):
+
+```bash
+pip install "git+https://github.com/Syftnex/syftnex-sle-sdk.git@v1.0.0#subdirectory=python"
+# or from the downloaded wheel:
+pip install syftnex_sle-1.0.0-py3-none-any.whl
+```
+
+PHP (CRM): download `syftnex-sle-php-1.0.0.zip` from the release, then use it
+as a Composer artifact repository:
+
+```json
+{
+  "repositories": [{ "type": "artifact", "url": "packages/" }],
+  "require": { "syftnex/sle": "1.0.0" }
+}
+```
+
+Place the zip in `packages/` and run `composer update syftnex/sle`.
