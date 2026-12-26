@@ -21,16 +21,16 @@ Download the package for your language from the
 Python:
 
 ```bash
-pip install syftnex_sle-1.0.1-py3-none-any.whl
+pip install syftnex_sle-1.0.2-py3-none-any.whl
 ```
 
-PHP: place `syftnex-sle-php-1.0.1.zip` in a `packages/` directory and add it
+PHP: place `syftnex-sle-php-1.0.2.zip` in a `packages/` directory and add it
 as a Composer artifact repository:
 
 ```json
 {
   "repositories": [{ "type": "artifact", "url": "packages/" }],
-  "require": { "syftnex/sle": "1.0.1" }
+  "require": { "syftnex/sle": "1.0.2" }
 }
 ```
 
