@@ -1,0 +1,42 @@
+{
+  "name": "syftnex/sle",
+  "description": "Syftnex License Engine (SLE) PHP SDK: activation, signed grants, feature/limit checks, sync, usage reporting",
+  "type": "library",
+  "license": "Apache-2.0",
+  "keywords": [
+    "license",
+    "licensing",
+    "sdk",
+    "syftnex",
+    "sle"
+  ],
+  "homepage": "https://syftnex.com",
+  "support": {
+    "issues": "https://github.com/Syftnex/license-sdk/issues",
+    "source": "https://github.com/Syftnex/license-sdk",
+    "docs": "https://github.com/Syftnex/license-sdk#readme"
+  },
+  "authors": [
+    {
+      "name": "Syftnex",
+      "email": "dev@syftnex.com",
+      "homepage": "https://syftnex.com"
+    }
+  ],
+  "require": {
+    "php": ">=8.1",
+    "ext-json": "*",
+    "ext-sodium": "*"
+  },
+  "autoload": {
+    "psr-4": {
+      "Syftnex\\Sle\\": "php/src/"
+    },
+    "classmap": [
+      "php/src/"
+    ]
+  },
+  "config": {
+    "sort-packages": true
+  }
+}

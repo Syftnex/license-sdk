@@ -1,0 +1,173 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python ${{ matrix.python-version }} (crypto=${{ matrix.crypto }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        crypto: [false, true]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install optional crypto dependency
+        if: matrix.crypto
+        run: python -m pip install "cryptography>=42.0"
+      - name: Run Python tests
+        run: cd python/tests && python -m unittest discover -v
+
+  php:
+    name: PHP ${{ matrix.php-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ["8.1", "8.2", "8.3", "8.4", "8.5"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: json, sodium
+          tools: composer
+      - name: PHP syntax check
+        run: |
+          for file in php/src/*.php php/tests/*.php; do
+            php -l "$file"
+          done
+      - name: Validate Composer metadata
+        run: |
+          composer validate --strict
+          composer validate --strict --working-dir=php
+      - name: Run PHP tests
+        run: php php/tests/run.php
+      - name: Composer install smoke test (repository root, as Packagist serves it)
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml)"
+          WORK="$(mktemp -d)"
+          cat > "$WORK/composer.json" <<JSON
+          {
+            "repositories": [{
+              "type": "path",
+              "url": "$GITHUB_WORKSPACE",
+              "options": { "symlink": false, "versions": { "syftnex/sle": "$VERSION" } }
+            }],
+            "require": { "syftnex/sle": "$VERSION" }
+          }
+          JSON
+          composer install --working-dir="$WORK" --no-interaction
+          php -r '
+            require $argv[1] . "/vendor/autoload.php";
+            $classes = ["Client", "LicenseContext", "Grant", "FeatureDecision",
+              "Limit", "UpdateDecision", "ActivationResult", "SyncResult",
+              "UsageResult", "DeactivationResult", "SleException",
+              "GrantVerificationException"];
+            foreach ($classes as $class) {
+              $fqcn = "Syftnex\\Sle\\" . $class;
+              if (!class_exists($fqcn)) { fwrite(STDERR, "missing $fqcn\n"); exit(1); }
+            }
+            $client = new Syftnex\Sle\Client("https://license.example.com",
+              "example-product", []);
+            echo "autoload smoke ok\n";
+          ' "$WORK"
+      - name: Composer install smoke test (standalone artifact ZIP)
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml)"
+          python3 scripts/build_php_artifact.py --version "$VERSION" --outdir dist
+          WORK="$(mktemp -d)"
+          mkdir "$WORK/packages"
+          cp "dist/syftnex-sle-php-$VERSION.zip" "$WORK/packages/"
+          cat > "$WORK/composer.json" <<JSON
+          {
+            "repositories": [{ "type": "artifact", "url": "packages/" }],
+            "require": { "syftnex/sle": "$VERSION" }
+          }
+          JSON
+          composer install --working-dir="$WORK" --no-interaction
+          php -r '
+            require $argv[1] . "/vendor/autoload.php";
+            if (!class_exists("Syftnex\\Sle\\Client")
+                || !class_exists("Syftnex\\Sle\\GrantVerificationException")) {
+              fwrite(STDERR, "artifact autoload failed\n"); exit(1);
+            }
+            echo "artifact smoke ok\n";
+          ' "$WORK"
+
+  packages:
+    name: Package validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: "8.3"
+          extensions: json, sodium
+          tools: composer
+      - name: Version and license consistency
+        run: python3 scripts/check_versions.py
+      - name: Build Python distributions and validate with twine
+        run: |
+          python -m pip install --quiet build twine
+          python -m build python --outdir dist
+          python -m twine check dist/*
+          ls -la dist
+      - name: Install wheel in a clean environment and smoke test
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml)"
+          python -m venv /tmp/sle-venv
+          /tmp/sle-venv/bin/pip install --quiet "dist/syftnex_sle-$VERSION-py3-none-any.whl"
+          /tmp/sle-venv/bin/python - <<'PY'
+          import json
+          from datetime import datetime, timezone
+          import syftnex_sle
+          from syftnex_sle import SleClient, verify_grant
+
+          example = json.load(open("examples/grant.example.json"))
+          grant = verify_grant(
+              example["signed_grant"], example["public_keys"],
+              now=datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc),
+          )
+          assert grant.payload["product"] == "example-product"
+          assert syftnex_sle.__version__, "version missing"
+          print(f"wheel smoke ok, syftnex_sle {syftnex_sle.__version__}")
+          PY
+      - name: Build PHP artifact and inspect contents
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml)"
+          python3 scripts/build_php_artifact.py --version "$VERSION" --outdir dist
+          python3 - <<'PY'
+          import glob, json, zipfile
+          (path,) = glob.glob("dist/syftnex-sle-php-*.zip")
+          with zipfile.ZipFile(path) as archive:
+              names = archive.namelist()
+              composer = json.loads(archive.read("composer.json"))
+          assert composer["name"] == "syftnex/sle", composer
+          assert composer["license"] == "Apache-2.0", composer
+          assert "version" in composer, composer
+          for required in ("composer.json", "LICENSE", "README.md",
+                           "src/Client.php", "src/Grant.php",
+                           "src/LicenseContext.php", "src/SleException.php"):
+              assert required in names, (required, names)
+          print("php artifact contents ok:", ", ".join(names))
+          PY

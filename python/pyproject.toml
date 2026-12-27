@@ -1,15 +1,31 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "syftnex-sle"
-version = "1.0.2"
+version = "1.0.3"
 description = "Syftnex License Engine (SLE) Python SDK: activation, signed grants, feature/limit checks, sync, usage reporting"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
-classifiers = ["License :: OSI Approved :: Apache Software License"]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Syftnex", email = "dev@syftnex.com" }]
+maintainers = [{ name = "Syftnex", email = "dev@syftnex.com" }]
+keywords = ["license", "licensing", "sdk", "syftnex", "sle"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
 # No hard dependencies: transport is stdlib urllib and Ed25519 verification
 # falls back to a bundled pure-Python verifier. Installing the `crypto` extra
 # uses the maintained `cryptography` library instead.
@@ -18,5 +34,15 @@ dependencies = []
 [project.optional-dependencies]
 crypto = ["cryptography>=42.0"]
 
+[project.urls]
+Homepage = "https://syftnex.com"
+Documentation = "https://github.com/Syftnex/license-sdk#readme"
+Repository = "https://github.com/Syftnex/license-sdk"
+"Issue Tracker" = "https://github.com/Syftnex/license-sdk/issues"
+Changelog = "https://github.com/Syftnex/license-sdk/blob/main/CHANGELOG.md"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+syftnex_sle = ["py.typed"]

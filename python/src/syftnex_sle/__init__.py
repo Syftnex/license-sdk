@@ -19,7 +19,7 @@ from .grant import (
     verify_grant,
 )
 
-__version__ = "1.0.0"
+__version__ = "1.0.3"
 __all__ = [
     "SleClient", "LicenseContext", "Grant", "verify_grant", "signing_bytes",
     "canonical_json", "FeatureDecision", "Limit", "UpdateDecision",

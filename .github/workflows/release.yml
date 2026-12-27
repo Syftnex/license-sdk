@@ -1,45 +1,181 @@
 name: Release
 
+# Stable tags (vX.Y.Z) publish both SDKs. A manual run defaults to a
+# dry run that builds and validates everything without publishing.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and validate only; publish nothing"
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
+
+# One release at a time per ref; never cancel a release in flight.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  test:
+    name: Tests
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build and validate packages
+    needs: test
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Build packages
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: "8.3"
+          extensions: json, sodium
+          tools: composer
+      - name: Resolve and validate version
+        id: version
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          grep -q "^version = \"$VERSION\"" python/pyproject.toml
-          python -m pip install --quiet build
-          python -m build python --outdir dist
-          VERSION="$VERSION" python - <<'PY'
-          import json, os, zipfile
-          from pathlib import Path
-          version = os.environ["VERSION"]
-          composer = json.loads(Path("php/composer.json").read_text())
-          composer["version"] = version
-          with zipfile.ZipFile(f"dist/syftnex-sle-php-{version}.zip", "w", zipfile.ZIP_DEFLATED) as z:
-              z.writestr("composer.json", json.dumps(composer, indent=2) + "\n")
-              for p in sorted(Path("php/src").glob("*.php")):
-                  z.write(p, f"src/{p.name}")
-              z.write("php/README.md", "README.md")
-              z.write("php/LICENSE", "LICENSE")
-              z.write("WIRE_FORMAT.md", "WIRE_FORMAT.md")
-          PY
-          cd dist && sha256sum * > SHA256SUMS.txt && ls -la && cat SHA256SUMS.txt
-      - name: Create release
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml)"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            python3 scripts/check_versions.py --tag "$GITHUB_REF_NAME"
+            PUBLISH=true
+          else
+            python3 scripts/check_versions.py
+            if [ "$DRY_RUN" = "false" ]; then
+              echo "::error::Publishing requires a vX.Y.Z tag; manual runs are dry runs."
+              exit 1
+            fi
+            PUBLISH=false
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION, publish=$PUBLISH"
+      - name: Validate Composer metadata
+        run: |
+          composer validate --strict
+          composer validate --strict --working-dir=php
+      - name: Build Python wheel and source distribution
+        run: |
+          python -m pip install --quiet build twine
+          mkdir -p dist/pypi dist/release
+          python -m build python --outdir dist/pypi
+          python -m twine check dist/pypi/*
+      - name: Build standalone PHP Composer artifact
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 scripts/build_php_artifact.py --version "$VERSION" --outdir dist/release
+      - name: Assemble release assets and checksums
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cp "dist/pypi/syftnex_sle-$VERSION-py3-none-any.whl" dist/release/
+          cp "dist/pypi/syftnex_sle-$VERSION.tar.gz" dist/release/
+          cd dist/release
+          sha256sum "syftnex_sle-$VERSION-py3-none-any.whl" \
+            "syftnex_sle-$VERSION.tar.gz" \
+            "syftnex-sle-php-$VERSION.zip" > SHA256SUMS.txt
+          ls -la
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+  publish-pypi:
+    name: Publish to PyPI (Trusted Publishing)
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/syftnex-sle
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.build.outputs.version }}
+          path: dist/
+      # Safe retry after a partial failure: if this exact version is
+      # already on PyPI, say so and skip the upload instead of failing
+      # the whole release or overwriting anything.
+      - name: Check whether this version is already on PyPI
+        id: pypi-check
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if curl -fsSL "https://pypi.org/pypi/syftnex-sle/$VERSION/json" > /dev/null 2>&1; then
+            echo "::warning::syftnex-sle $VERSION is already on PyPI; skipping upload."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish Python distributions to PyPI
+        if: steps.pypi-check.outputs.exists != 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/pypi/
+          print-hash: true
+
+  github-release:
+    name: Create GitHub Release
+    needs: [build, publish-pypi]
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.build.outputs.version }}
+          path: dist/
+      - name: Create or complete the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "License SDK $GITHUB_REF_NAME" \
-            --notes "Python SDK (syftnex-sle) wheel + sdist and PHP SDK (syftnex/sle) Composer artifact zip. Licensed under the Apache License 2.0. See the README for installation instructions."
+          {
+            python3 scripts/changelog_section.py "$VERSION"
+            echo
+            echo "## Install"
+            echo
+            echo '```bash'
+            echo "pip install syftnex-sle==$VERSION"
+            echo "composer require syftnex/sle:^$VERSION"
+            echo '```'
+            echo
+            echo "The standalone PHP artifact ZIP and Python distributions are"
+            echo "attached below with \`SHA256SUMS.txt\`. Licensed under the"
+            echo "Apache License 2.0."
+          } > /tmp/release-notes.md
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists; uploading any missing assets."
+            for asset in dist/release/*; do
+              name="$(basename "$asset")"
+              if gh release view "$GITHUB_REF_NAME" --json assets \
+                  --jq '.assets[].name' | grep -qx "$name"; then
+                echo "asset $name already present, leaving it untouched"
+              else
+                gh release upload "$GITHUB_REF_NAME" "$asset"
+              fi
+            done
+          else
+            gh release create "$GITHUB_REF_NAME" dist/release/* \
+              --title "License SDK $GITHUB_REF_NAME" \
+              --notes-file /tmp/release-notes.md \
+              --verify-tag
+          fi

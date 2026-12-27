@@ -1,0 +1,12 @@
+# Composer (Packagist) distribution: ship the PHP SDK, its license and
+# documentation only. Everything else stays in the repository but is
+# excluded from the archive Packagist serves. Python releases are built
+# from python/ by the release workflow and are not affected by these rules.
+/.github export-ignore
+/docs export-ignore
+/examples export-ignore
+/python export-ignore
+/scripts export-ignore
+/php/tests export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore

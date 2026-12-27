@@ -1,0 +1,5 @@
+include LICENSE README.md pyproject.toml
+recursive-include tests *.py
+global-exclude *.py[cod]
+prune src/syftnex_sle/__pycache__
+prune tests/__pycache__
