@@ -30,10 +30,9 @@ this repository. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Installation
 
-> Registry installation becomes available with the first published
-> release (v1.0.3). Until then, install from the
-> [latest GitHub release](https://github.com/Syftnex/license-sdk/releases/latest)
-> assets, as shown under [Installing from a release](#installing-from-a-release).
+> Both packages are published to their registries. To install from
+> [GitHub release](https://github.com/Syftnex/license-sdk/releases/latest)
+> assets instead, see [Installing from a release](#installing-from-a-release).
 
 Python:
 
@@ -62,16 +61,16 @@ Download the asset for your language from the
 and verify it against `SHA256SUMS.txt`.
 
 ```bash
-pip install syftnex_sle-1.0.3-py3-none-any.whl
+pip install syftnex_sle-1.0.4-py3-none-any.whl
 ```
 
-For PHP, place `syftnex-sle-php-1.0.3.zip` in a `packages/` directory
+For PHP, place `syftnex-sle-php-1.0.4.zip` in a `packages/` directory
 and add it as a Composer artifact repository:
 
 ```json
 {
   "repositories": [{ "type": "artifact", "url": "packages/" }],
-  "require": { "syftnex/sle": "1.0.3" }
+  "require": { "syftnex/sle": "1.0.4" }
 }
 ```
 

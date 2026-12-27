@@ -7,7 +7,18 @@ one version number and are released together.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.3] - Unreleased
+## [1.0.4] - 2026-12-27
+
+Documentation release. No SDK API, wire-format or signing-protocol
+changes.
+
+### Fixed
+
+- Corrected the Python test command in the README to the subshell form
+  that works from a clean checkout.
+- Aligned licence metadata in the bundled SDK copies to Apache-2.0.
+
+## [1.0.3] - 2026-12-27
 
 Packaging release. No SDK API, wire-format or signing-protocol changes.
 
