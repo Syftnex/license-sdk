@@ -115,7 +115,7 @@ Both SDKs move together, even if only one changed.
 
    ```bash
    python3 scripts/check_versions.py
-   cd python/tests && python3 -m unittest discover -v && cd ../..
+   (cd python/tests && python3 -m unittest discover -v)
    php php/tests/run.php
    composer validate --strict
    composer validate --strict --working-dir=php

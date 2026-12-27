@@ -243,7 +243,7 @@ The shared error and reason codes are listed in
 ## Tests
 
 ```bash
-cd python/tests && python3 -m unittest discover -v
+(cd python/tests && python3 -m unittest discover -v)
 php php/tests/run.php
 python3 scripts/check_versions.py
 ```
